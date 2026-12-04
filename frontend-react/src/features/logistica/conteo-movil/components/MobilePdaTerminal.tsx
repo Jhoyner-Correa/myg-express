@@ -243,26 +243,6 @@ export const MobilePdaTerminal: React.FC<MobilePdaTerminalProps> = ({
     try {
       const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
 
-      let camList = cameras;
-      if (camList.length === 0 && typeof Html5Qrcode.getCameras === 'function') {
-        try {
-          const detected = await Html5Qrcode.getCameras();
-          if (Array.isArray(detected) && detected.length > 0) {
-            // Ordenar cámaras traseras primero
-            camList = [...detected]
-              .sort((a, b) => {
-                const aBack = /back|rear|traser|environment/i.test(a.label) ? 0 : 1;
-                const bBack = /back|rear|traser|environment/i.test(b.label) ? 0 : 1;
-                return aBack - bBack;
-              })
-              .map(c => ({ id: c.id, label: c.label || 'Cámara' }));
-            setCameras(camList);
-          }
-        } catch {
-          // Fallback to facingMode
-        }
-      }
-
       if (!scannerRef.current) {
         scannerRef.current = new Html5Qrcode(`pda_reader_${readerId}`, false) as unknown as typeof scannerRef.current;
       }
@@ -281,45 +261,77 @@ export const MobilePdaTerminal: React.FC<MobilePdaTerminalProps> = ({
             Html5QrcodeSupportedFormats.DATA_MATRIX,
           ];
 
-      const idx = overrideCamIdx !== undefined ? overrideCamIdx : activeCameraIdx;
-      const cameraTarget = camList[idx]?.id ? camList[idx]!.id : { facingMode: 'environment' };
-
       const instance = scannerRef.current as unknown as {
         start: (
           cam: string | { facingMode: string },
           config: {
             fps: number;
-            qrbox: { width: number; height: number };
+            qrbox: (vw: number, vh: number) => { width: number; height: number };
             formatsToSupport: number[];
-            videoConstraints?: MediaTrackConstraints;
           },
           onSuccess: (text: string, decoded: { result?: { format?: { formatName?: string } } }) => void,
           onFailure: () => void,
         ) => Promise<void>;
       };
 
-      await instance.start(
-        cameraTarget,
-        {
-          fps: 16,
-          qrbox: { width: 260, height: 180 },
-          formatsToSupport: formats,
-          videoConstraints: typeof cameraTarget === 'string'
-            ? { deviceId: { exact: cameraTarget }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        },
-        (decodedText, decodedResult) => {
-          const detectedFmt =
-            decodedResult?.result?.format?.formatName ||
-            (mode === 'QR_ONLY' ? 'QR_CODE' : 'BARCODE');
-          void handleDecoded(decodedText, detectedFmt);
-        },
-        () => {},
-      );
+      const scanConfig = {
+        fps: 15,
+        qrbox: (vw: number, vh: number) => ({
+          width: Math.max(160, Math.floor(vw * 0.78)),
+          height: Math.max(120, Math.floor(Math.min(vh * 0.62, 200))),
+        }),
+        formatsToSupport: formats,
+      };
+
+      const onSuccess = (decodedText: string, decodedResult: { result?: { format?: { formatName?: string } } }) => {
+        const detectedFmt =
+          decodedResult?.result?.format?.formatName ||
+          (mode === 'QR_ONLY' ? 'QR_CODE' : 'BARCODE');
+        void handleDecoded(decodedText, detectedFmt);
+      };
+
+      if (overrideCamIdx !== undefined && cameras[overrideCamIdx]?.id) {
+        await instance.start(cameras[overrideCamIdx]!.id, scanConfig, onSuccess, () => {});
+      } else {
+        try {
+          await instance.start({ facingMode: 'environment' }, scanConfig, onSuccess, () => {});
+        } catch (envErr) {
+          // Respaldo automático si el dispositivo no tiene cámara trasera (ej. webcam frontal o PC)
+          if (typeof Html5Qrcode.getCameras === 'function') {
+            const detected = await Html5Qrcode.getCameras();
+            if (Array.isArray(detected) && detected.length > 0) {
+              const mapped = detected.map(c => ({ id: c.id, label: c.label || 'Cámara' }));
+              setCameras(mapped);
+              await instance.start(mapped[0]!.id, scanConfig, onSuccess, () => {});
+            } else {
+              throw envErr;
+            }
+          } else {
+            throw envErr;
+          }
+        }
+      }
 
       isScanningRef.current = true;
       setIsScanning(true);
       scheduleBlurHint(mode);
+
+      // Cargar lista de lentes disponibles tras conceder permiso de cámara
+      if (cameras.length === 0 && typeof Html5Qrcode.getCameras === 'function') {
+        Html5Qrcode.getCameras()
+          .then((detected) => {
+            if (!Array.isArray(detected) || detected.length === 0) return;
+            const sorted = [...detected]
+              .sort((a, b) => {
+                const aBack = /back|rear|traser|environment/i.test(a.label) ? 0 : 1;
+                const bBack = /back|rear|traser|environment/i.test(b.label) ? 0 : 1;
+                return aBack - bBack;
+              })
+              .map(c => ({ id: c.id, label: c.label || 'Cámara' }));
+            setCameras(sorted);
+          })
+          .catch(() => {});
+      }
 
       // Detectar zoom óptico disponible
       try {
@@ -336,16 +348,22 @@ export const MobilePdaTerminal: React.FC<MobilePdaTerminalProps> = ({
         // Sin soporte zoom
       }
     } catch (err: unknown) {
+      console.warn('Error al iniciar cámara:', err);
       isScanningRef.current = false;
       setIsScanning(false);
-      const msg = err instanceof Error ? err.message : '';
-      setCameraError(
-        msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('notallowed')
-          ? 'Permiso de cámara denegado. Habilítalo en tu navegador móvil.'
-          : 'No se pudo iniciar la cámara. Prueba cambiar de lente o usa ingreso manual.',
-      );
+      const rawMsg = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes('permission') || lower.includes('notallowed') || lower.includes('denied')) {
+        setCameraError('Permiso de cámara bloqueado. Recarga la página y acepta el acceso a la cámara.');
+      } else if (lower.includes('notreadable') || lower.includes('in use') || lower.includes('trackstart')) {
+        setCameraError('La cámara está siendo usada por otra aplicación. Ciérrala e intenta de nuevo.');
+      } else if (lower.includes('notfound') || lower.includes('no camera')) {
+        setCameraError('No se detectó ninguna cámara disponible en este dispositivo.');
+      } else {
+        setCameraError('No se pudo iniciar la cámara. Prueba recargar o usar el ingreso manual.');
+      }
     }
-  }, [activeCameraIdx, cameras, canManage, handleDecoded, isClosed, readerId, scheduleBlurHint, stopCamera]);
+  }, [cameras, canManage, handleDecoded, isClosed, readerId, scheduleBlurHint, stopCamera]);
 
   const handleCycleCamera = async () => {
     if (cameras.length <= 1) return;
