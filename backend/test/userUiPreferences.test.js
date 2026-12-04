@@ -29,3 +29,7 @@ test('reconoce J&T Express como modulo visible independiente', () => {
   assert.deepEqual(normalizeVisibleModules(['jnt.ver']), ['jnt.ver']);
 });
 
+test('reconoce Conteo Móvil como modulo visible independiente', () => {
+  assert.deepEqual(normalizeVisibleModules(['conteo.ver']), ['conteo.ver']);
+});
+

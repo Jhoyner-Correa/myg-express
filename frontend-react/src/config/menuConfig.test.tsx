@@ -83,4 +83,12 @@ describe('sidebarMenuConfig', () => {
     expect(jnt?.permission).toBe('jnt.ver');
     expect(jnt?.group).toBe('tools');
   });
+
+  it('registra Conteo Móvil bajo herramientas con permiso propio', () => {
+    const conteo = sidebarMenuConfig.find(item => item.path === '/logistica/conteo');
+
+    expect(conteo?.title).toBe('Conteo Móvil');
+    expect(conteo?.permission).toBe('conteo.ver');
+    expect(conteo?.group).toBe('tools');
+  });
 });

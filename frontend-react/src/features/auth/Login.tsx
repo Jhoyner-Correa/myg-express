@@ -6,13 +6,14 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../core/auth/authState';
 import { getApiErrorMessage } from '../../core/api/errors';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { authService } from './auth.service';
 import '../../css/login.css';
 
 export const Login: React.FC = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [usuario, setUsuario] = useState('');
   const [password, setPassword] = useState('');
@@ -29,7 +30,11 @@ export const Login: React.FC = () => {
     try {
       const session = await authService.login(usuario, password);
       login(session.token, session.user);
-      navigate('/dashboard');
+      const nextParam = searchParams.get('next');
+      const safeNext = nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+        ? nextParam
+        : '/dashboard';
+      navigate(safeNext, { replace: true });
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'No se pudo conectar con el servidor de autenticación'));
     } finally {

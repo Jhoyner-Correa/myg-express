@@ -4,7 +4,7 @@
 // ============================================================
 
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider } from './core/auth/AuthContext';
 import { useAuth } from './core/auth/authState';
 import { userHasPermission } from './core/auth/permissions';
@@ -20,6 +20,7 @@ const LoteDetalle = lazy(() => import('./features/logistica/LoteDetalle').then((
 const WhatsAppSessions = lazy(() => import('./features/logistica/WhatsAppSessions').then((m) => ({ default: m.WhatsAppSessions })));
 const SavarScan = lazy(() => import('./features/logistica/SavarScan').then((m) => ({ default: m.SavarScan })));
 const JntExpress = lazy(() => import('./features/logistica/JntExpress').then((m) => ({ default: m.JntExpress })));
+const ConteoMovil = lazy(() => import('./features/logistica/ConteoMovil').then((m) => ({ default: m.ConteoMovil })));
 const ConsultaHistorica = lazy(() => import('./features/logistica/ConsultaHistorica').then((m) => ({ default: m.ConsultaHistorica })));
 const Rrhh = lazy(() => import('./features/rrhh/Rrhh').then((m) => ({ default: m.Rrhh })));
 const Gps = lazy(() => import('./features/gps/Gps').then((m) => ({ default: m.Gps })));
@@ -31,13 +32,18 @@ const UrbanoGuideAudit = lazy(() => import('./features/admin/urbano-audit/Urbano
 // Guardián de Rutas Protegidas
 const ProtectedRoute: React.FC<{ children: React.ReactNode; permission?: string }> = ({ children, permission }) => {
   const { isAuthenticated, loading, user } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return <PageLoader label="Validando sesión" />;
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    const requestedPath = `${location.pathname}${location.search}`;
+    const loginTarget = requestedPath && requestedPath !== '/' && !requestedPath.startsWith('/login')
+      ? `/login?next=${encodeURIComponent(requestedPath)}`
+      : '/login';
+    return <Navigate to={loginTarget} replace />;
   }
 
   if (permission && !userHasPermission(user, permission)) {
@@ -69,6 +75,7 @@ export const AppContent: React.FC = () => {
           <Route path="logistica/whatsapp" element={<ProtectedRoute permission="whatsapp.ver"><WhatsAppSessions /></ProtectedRoute>} />
           <Route path="logistica/savar-scan" element={<ProtectedRoute permission="savarscan.ver"><SavarScan /></ProtectedRoute>} />
           <Route path="logistica/jnt" element={<ProtectedRoute permission="jnt.ver"><JntExpress /></ProtectedRoute>} />
+          <Route path="logistica/conteo" element={<ProtectedRoute permission="conteo.ver"><ConteoMovil /></ProtectedRoute>} />
           <Route path="logistica/consulta" element={<ProtectedRoute permission="urbano.rutas.ver"><ConsultaHistorica /></ProtectedRoute>} />
           <Route path="impresion" element={<ProtectedRoute permission="impresion.ver"><Printing /></ProtectedRoute>} />
           <Route path="rrhh" element={<Navigate to="/rrhh/resumen" replace />} />

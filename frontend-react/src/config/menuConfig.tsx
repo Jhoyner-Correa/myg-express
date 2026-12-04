@@ -8,6 +8,7 @@ import {
   MapPinned,
   Package,
   Printer,
+  ScanLine,
   Settings2,
   Truck,
   UsersRound,
@@ -100,6 +101,13 @@ export const sidebarMenuConfig: MenuItem[] = [
     permission: 'jnt.ver',
     group: 'tools',
     icon: <Package aria-hidden="true" />,
+  },
+  {
+    title: 'Conteo Móvil',
+    path: '/logistica/conteo',
+    permission: 'conteo.ver',
+    group: 'tools',
+    icon: <ScanLine aria-hidden="true" />,
   },
   {
     title: 'Recursos Humanos',

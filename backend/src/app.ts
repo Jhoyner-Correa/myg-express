@@ -15,6 +15,7 @@ import whatsappSesionesRoutes from './modules/logistica/routes/whatsappSesionesR
 import zonasRoutes from './modules/logistica/routes/zonasRoutes';
 import savarScanRoutes from './modules/logistica/routes/savarScanRoutes';
 import jntRoutes from './modules/logistica/routes/jntRoutes';
+import conteoRoutes from './modules/logistica/routes/conteoRoutes';
 import rrhhRoutes from './modules/rrhh/rrhh.routes';
 import gpsRoutes from './modules/gps/gps.routes';
 import rrhhMobileRoutes from './modules/rrhh-mobile/mobile.routes';
@@ -62,6 +63,7 @@ app.use('/api/whatsapp-sesiones', whatsappSesionesRoutes);
 app.use('/api/zonas', zonasRoutes);
 app.use('/api/savar-scan', savarScanRoutes);
 app.use('/api/jnt', jntRoutes);
+app.use('/api/conteo', conteoRoutes);
 app.use('/api/rrhh', rrhhRoutes);
 app.use('/api/gps', gpsRoutes);
 app.use('/api/mobile/rrhh', rrhhMobileRoutes);
