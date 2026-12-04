@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConteoMovil } from '../ConteoMovil';
@@ -38,16 +38,19 @@ vi.mock('./conteo.service', () => ({
     updateSession: vi.fn(),
     deleteSession: vi.fn(),
     registerScan: vi.fn(),
+    syncScanBatch: vi.fn(),
     updateRecordQty: vi.fn(),
+    setRecordQty: vi.fn(),
     deleteRecord: vi.fn(),
     clearSessionRecords: vi.fn(),
     subscribeToStream: vi.fn(() => () => {}),
   },
 }));
 
-describe('Conteo Móvil domain & component', () => {
+describe('Conteo Móvil domain & console', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1280 });
   });
 
   it('normaliza códigos de URL, JSON y clasifica Barras vs QR', () => {
@@ -101,7 +104,7 @@ describe('Conteo Móvil domain & component', () => {
     });
   });
 
-  it('renderiza la estación PC con QR de vinculación y registra lectura rápida', async () => {
+  it('renderiza la consola PC con barra operativa, dock USB y modal QR', async () => {
     const sampleSession = {
       id: 15,
       codigo_sala: 'CNT-7K2P',
@@ -140,8 +143,15 @@ describe('Conteo Móvil domain & component', () => {
     await waitFor(() => {
       expect(screen.getByText('Conteo Móvil')).toBeInTheDocument();
       expect(screen.getByText('CNT-7K2P')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Vincular Celular/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Vincular Celular/i }));
+    await waitFor(() => {
       expect(screen.getByAltText('QR para vincular sala CNT-7K2P')).toBeInTheDocument();
     });
+    const pairingDialog = screen.getByRole('dialog');
+    fireEvent.click(within(pairingDialog).getAllByRole('button', { name: 'Cerrar' })[0]!);
 
     vi.mocked(conteoService.registerScan).mockResolvedValueOnce({
       duplicate: false,
@@ -171,7 +181,7 @@ describe('Conteo Móvil domain & component', () => {
       },
     });
 
-    const input = screen.getByPlaceholderText(/Dispara la pistola USB/i);
+    const input = screen.getByPlaceholderText(/Escanea con lector USB/i);
     fireEvent.change(input, { target: { value: 'JPE0007788' } });
     fireEvent.click(screen.getByRole('button', { name: 'Contar' }));
 
@@ -184,7 +194,7 @@ describe('Conteo Móvil domain & component', () => {
     });
   });
 
-  it('vincula automáticamente en modo móvil cuando viene ?room=CNT-XXXX', async () => {
+  it('renderiza la terminal PDA móvil dedicada cuando viene ?room=CNT-XXXX', async () => {
     const sampleSession = {
       id: 22,
       codigo_sala: 'CNT-9M4R',
@@ -222,8 +232,10 @@ describe('Conteo Móvil domain & component', () => {
 
     await waitFor(() => {
       expect(conteoService.joinByRoomCode).toHaveBeenCalledWith('CNT-9M4R');
-      expect(screen.getByText(/Iniciar Auto \(Barras\/QR\)/i)).toBeInTheDocument();
-      expect(screen.getByText(/Enfocar Solo QR/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Iniciar Escáner/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Escáner' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Conteo \(0\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Manual \/ Sala/i })).toBeInTheDocument();
     });
   });
 });

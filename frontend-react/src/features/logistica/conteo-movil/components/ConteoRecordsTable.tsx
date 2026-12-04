@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  Barcode,
   Check,
   Copy,
-  Download,
   Minus,
   Plus,
   Search,
@@ -17,25 +17,47 @@ import styles from '../ConteoMovil.module.css';
 interface ConteoRecordsTableProps {
   session: ConteoSession;
   records: ConteoRecord[];
+  highlightedRecordId: number | null;
   canManage: boolean;
+  loteInput: string;
+  operadorInput: string;
+  onLoteInputChange: (value: string) => void;
+  onOperadorInputChange: (value: string) => void;
+  onQuickScan: (payload: {
+    codigo: string;
+    formato: string;
+    metodo: ScanMethod;
+    lote?: string;
+    operador?: string;
+  }) => Promise<void>;
   onChangeQty: (regId: number, delta: number) => void;
+  onSetQty: (regId: number, qty: number) => void;
   onDeleteRecord: (regId: number) => void;
   onClearAll: () => void;
-  onExportExcel: () => void;
 }
 
 export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
   session,
   records,
+  highlightedRecordId,
   canManage,
+  loteInput,
+  operadorInput,
+  onLoteInputChange,
+  onOperadorInputChange,
+  onQuickScan,
   onChangeQty,
+  onSetQty,
   onDeleteRecord,
   onClearAll,
-  onExportExcel,
 }) => {
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<'ALL' | ScanMethod>('ALL');
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [quickCode, setQuickCode] = useState('');
+  const [editingQtyId, setEditingQtyId] = useState<number | null>(null);
+  const [editingQtyDraft, setEditingQtyDraft] = useState('');
+  const quickInputRef = useRef<HTMLInputElement>(null);
 
   const isClosed = session.estado === 'cerrada';
 
@@ -59,14 +81,86 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
     setTimeout(() => setCopiedId(null), 1400);
   };
 
+  const handleQuickSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = quickCode.trim();
+    if (!val || isClosed || !canManage) return;
+    setQuickCode('');
+    await onQuickScan({
+      codigo: val,
+      formato: 'USB_BARCODE',
+      metodo: 'BARRAS',
+      lote: loteInput.trim() || undefined,
+      operador: operadorInput.trim() || undefined,
+    });
+    quickInputRef.current?.focus();
+  };
+
+  const commitInlineQty = (regId: number) => {
+    const parsed = Number(editingQtyDraft);
+    setEditingQtyId(null);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onSetQty(regId, Math.round(parsed));
+    }
+  };
+
   return (
-    <section className={styles.recordsCard} aria-label="Registros contabilizados">
+    <section className={styles.workbenchCard} aria-label="Consola de captura y registros contabilizados">
+      {/* Dock de captura rápida USB / Manual a todo lo ancho */}
+      {canManage && !isClosed && (
+        <form className={styles.captureDock} onSubmit={handleQuickSubmit}>
+          <div className={styles.captureDockFieldSmall}>
+            <label htmlFor="pc-dock-lote">Lote / Ref.</label>
+            <input
+              id="pc-dock-lote"
+              type="text"
+              value={loteInput}
+              onChange={e => onLoteInputChange(e.target.value)}
+              placeholder={session.lote_referencia || 'GENERAL'}
+              maxLength={100}
+            />
+          </div>
+
+          <div className={styles.captureDockFieldSmall}>
+            <label htmlFor="pc-dock-operador">Operador</label>
+            <input
+              id="pc-dock-operador"
+              type="text"
+              value={operadorInput}
+              onChange={e => onOperadorInputChange(e.target.value)}
+              placeholder="Operador PC"
+              maxLength={120}
+            />
+          </div>
+
+          <div className={styles.captureDockFieldMain}>
+            <label htmlFor="pc-dock-code">Lectura directa con pistola USB o ingreso manual</label>
+            <div className={styles.captureDockInputRow}>
+              <Barcode size={16} />
+              <input
+                ref={quickInputRef}
+                id="pc-dock-code"
+                type="text"
+                value={quickCode}
+                onChange={e => setQuickCode(e.target.value)}
+                placeholder="Escanea con lector USB o escribe el código + Enter..."
+              />
+            </div>
+          </div>
+
+          <Button type="submit" variant="primary" size="md" icon={<Plus size={15} />} disabled={!quickCode.trim()}>
+            Contar
+          </Button>
+        </form>
+      )}
+
+      {/* Barra de búsqueda y filtros */}
       <div className={styles.recordsToolbar}>
         <div className={styles.searchBox}>
           <Search size={15} />
           <input
             type="text"
-            placeholder="Buscar código, lote, operador o formato..."
+            placeholder="Filtrar por código, lote, operador o formato..."
             value={search}
             onChange={e => setSearch(e.target.value)}
             aria-label="Buscar registros de conteo"
@@ -87,7 +181,7 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
           {([
             ['ALL', 'Todos'],
             ['BARRAS', 'Barras'],
-            ['QR_RESPALDO', 'QR'],
+            ['QR_RESPALDO', 'QR Respaldo'],
             ['MANUAL', 'Manual'],
           ] as const).map(([key, label]) => (
             <button
@@ -101,29 +195,14 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
           ))}
         </div>
 
-        <div className={styles.recordsActions}>
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<Download size={14} />}
-            onClick={onExportExcel}
-            disabled={records.length === 0}
-          >
-            Exportar Excel
+        {canManage && !isClosed && records.length > 0 && (
+          <Button variant="secondary" size="sm" icon={<Trash2 size={14} />} onClick={onClearAll}>
+            Limpiar lista
           </Button>
-          {canManage && !isClosed && records.length > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Trash2 size={14} />}
-              onClick={onClearAll}
-            >
-              Limpiar
-            </Button>
-          )}
-        </div>
+        )}
       </div>
 
+      {/* Tabla principal de alta densidad */}
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
@@ -132,10 +211,10 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
               <th>Código / Guía</th>
               <th>Método</th>
               <th>Formato</th>
-              <th>Cant.</th>
+              <th>Cantidad</th>
               <th>Lote / Ref.</th>
               <th>Operador</th>
-              <th>Hora</th>
+              <th>Última lectura</th>
               {canManage && !isClosed && <th className={styles.alignRight}>Acción</th>}
             </tr>
           </thead>
@@ -144,8 +223,8 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
               <tr>
                 <td colSpan={canManage && !isClosed ? 9 : 8} className={styles.emptyCell}>
                   {records.length === 0
-                    ? 'Aún no hay paquetes escaneados en esta sesión. Inicia la cámara en el celular o digita un código para comenzar.'
-                    : 'No hay registros que coincidan con el filtro aplicado.'}
+                    ? 'Esperando lecturas... Vincula un celular desde "Vincular Celular" o dispara una guía arriba con pistola USB.'
+                    : 'No se encontraron registros con los filtros actuales.'}
                 </td>
               </tr>
             ) : (
@@ -157,10 +236,11 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
                       ? styles.badgeBar
                       : styles.badgeManual;
                 const metodoLabel =
-                  rec.metodo === 'QR_RESPALDO' ? 'QR' : rec.metodo === 'BARRAS' ? 'BARRAS' : 'MANUAL';
+                  rec.metodo === 'QR_RESPALDO' ? 'QR RESPALDO' : rec.metodo === 'BARRAS' ? 'BARRAS' : 'MANUAL';
+                const isHighlighted = highlightedRecordId === rec.id;
 
                 return (
-                  <tr key={rec.id}>
+                  <tr key={rec.id} className={isHighlighted ? styles.rowPulseHighlight : ''}>
                     <td className={styles.colIndex}>{index + 1}</td>
                     <td>
                       <button
@@ -188,7 +268,36 @@ export const ConteoRecordsTable: React.FC<ConteoRecordsTableProps> = ({
                           >
                             <Minus size={12} />
                           </button>
-                          <strong className={styles.qtyNum}>{rec.cantidad}</strong>
+
+                          {editingQtyId === rec.id ? (
+                            <input
+                              type="number"
+                              min={0}
+                              max={999999}
+                              className={styles.qtyDirectInput}
+                              value={editingQtyDraft}
+                              onChange={e => setEditingQtyDraft(e.target.value)}
+                              onBlur={() => commitInlineQty(rec.id)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') commitInlineQty(rec.id);
+                                if (e.key === 'Escape') setEditingQtyId(null);
+                              }}
+                              autoFocus
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className={styles.qtyNumBtn}
+                              onClick={() => {
+                                setEditingQtyId(rec.id);
+                                setEditingQtyDraft(String(rec.cantidad));
+                              }}
+                              title="Clic para editar cantidad exacta"
+                            >
+                              {rec.cantidad}
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             className={styles.qtyBtn}

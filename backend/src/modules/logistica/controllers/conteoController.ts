@@ -298,6 +298,70 @@ export const streamSesionConteo = async (req: AuthRequest, res: Response) => {
   });
 };
 
+interface NormalizedScanInput {
+  codigo: string;
+  metodo: 'BARRAS' | 'QR_RESPALDO' | 'MANUAL';
+  formato: string;
+  lote: string;
+  operador: string;
+  cantidad: number;
+}
+
+async function upsertConteoRecordItem(
+  sesion: any,
+  userId: number | null,
+  input: NormalizedScanInput,
+): Promise<{ duplicate: boolean; action: 'created' | 'incremented' | 'duplicate'; record: any }> {
+  const sesionId = Number(sesion.id);
+  const [[existingRow]]: any = await pool.query(
+    `SELECT * FROM conteo_registros WHERE sesion_id = ? AND codigo = ? AND lote = ? LIMIT 1`,
+    [sesionId, input.codigo, input.lote],
+  );
+
+  if (existingRow && sesion.modo_conteo === 'unico') {
+    return {
+      duplicate: true,
+      action: 'duplicate',
+      record: existingRow,
+    };
+  }
+
+  await pool.query(
+    `INSERT INTO conteo_registros
+      (sesion_id, sede_id, codigo, metodo, formato, cantidad, lote, operador, usuario_id, escaneado_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+     ON DUPLICATE KEY UPDATE
+       cantidad = cantidad + VALUES(cantidad),
+       metodo = VALUES(metodo),
+       formato = VALUES(formato),
+       operador = VALUES(operador),
+       usuario_id = VALUES(usuario_id),
+       escaneado_at = NOW()`,
+    [
+      sesionId,
+      sesion.sede_id,
+      input.codigo,
+      input.metodo,
+      input.formato,
+      input.cantidad,
+      input.lote,
+      input.operador,
+      userId,
+    ],
+  );
+
+  const [[savedRecord]]: any = await pool.query(
+    `SELECT * FROM conteo_registros WHERE sesion_id = ? AND codigo = ? AND lote = ? LIMIT 1`,
+    [sesionId, input.codigo, input.lote],
+  );
+
+  return {
+    duplicate: false,
+    action: existingRow ? 'incremented' : 'created',
+    record: savedRecord,
+  };
+}
+
 export const registrarEscaneoConteo = async (req: AuthRequest, res: Response) => {
   try {
     const sesionId = Number(req.params.id);
@@ -323,15 +387,19 @@ export const registrarEscaneoConteo = async (req: AuthRequest, res: Response) =>
     const { metodo, formato } = classifyScanMethod(req.body?.formato, req.body?.metodo);
     const lote = cleanConteoText(req.body?.lote, 100) || sesion.lote_referencia || 'GENERAL';
     const operador = cleanConteoText(req.body?.operador, 120) || req.user?.nombre || 'Operador';
-    const cantidadSolicitada = Math.max(1, Math.min(1000, Math.round(Number(req.body?.cantidad) || 1)));
+    const cantidad = Math.max(1, Math.min(1000, Math.round(Number(req.body?.cantidad) || 1)));
     const userId = Number(req.user?.id || 0) || null;
 
-    const [[existingRow]]: any = await pool.query(
-      `SELECT * FROM conteo_registros WHERE sesion_id = ? AND codigo = ? AND lote = ? LIMIT 1`,
-      [sesionId, codigo, lote],
-    );
+    const result = await upsertConteoRecordItem(sesion, userId, {
+      codigo,
+      metodo,
+      formato,
+      lote,
+      operador,
+      cantidad,
+    });
 
-    if (existingRow && sesion.modo_conteo === 'unico') {
+    if (result.duplicate) {
       const { summary } = await fetchSessionRecordsAndSummary(sesionId);
       return res.status(200).json({
         ok: true,
@@ -339,54 +407,107 @@ export const registrarEscaneoConteo = async (req: AuthRequest, res: Response) =>
         action: 'duplicate',
         message: `El código ${codigo} ya fue contabilizado en esta sesión`,
         data: {
-          record: existingRow,
+          record: result.record,
           summary,
         },
       });
     }
 
-    await pool.query(
-      `INSERT INTO conteo_registros
-        (sesion_id, sede_id, codigo, metodo, formato, cantidad, lote, operador, usuario_id, escaneado_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-       ON DUPLICATE KEY UPDATE
-         cantidad = cantidad + VALUES(cantidad),
-         metodo = VALUES(metodo),
-         formato = VALUES(formato),
-         operador = VALUES(operador),
-         usuario_id = VALUES(usuario_id),
-         escaneado_at = NOW()`,
-      [sesionId, sesion.sede_id, codigo, metodo, formato, cantidadSolicitada, lote, operador, userId],
-    );
-
     await pool.query(`UPDATE conteo_sesiones SET updated_at = NOW() WHERE id = ?`, [sesionId]);
-
-    const [[savedRecord]]: any = await pool.query(
-      `SELECT * FROM conteo_registros WHERE sesion_id = ? AND codigo = ? AND lote = ? LIMIT 1`,
-      [sesionId, codigo, lote],
-    );
-
     const { summary } = await fetchSessionRecordsAndSummary(sesionId);
-    const action = existingRow ? 'incremented' : 'created';
 
     broadcastConteoEvent(sesionId, 'record_upserted', {
-      action,
-      record: savedRecord,
+      action: result.action,
+      record: result.record,
       summary,
     });
 
-    return res.status(existingRow ? 200 : 201).json({
+    return res.status(result.action === 'created' ? 201 : 200).json({
       ok: true,
       duplicate: false,
-      action,
+      action: result.action,
       data: {
-        record: savedRecord,
+        record: result.record,
         summary,
       },
     });
   } catch (error: any) {
     console.error('[conteoController] registrarEscaneoConteo error:', error);
     return res.status(500).json({ ok: false, message: 'Error al registrar el escaneo' });
+  }
+};
+
+export const registrarEscaneosLoteConteo = async (req: AuthRequest, res: Response) => {
+  try {
+    const sesionId = Number(req.params.id);
+    if (!sesionId) {
+      return res.status(400).json({ ok: false, message: 'ID de sesión inválido' });
+    }
+
+    const sesion = await fetchAuthorizedSession(sesionId, req, res);
+    if (!sesion) return;
+
+    if (sesion.estado !== 'abierta') {
+      return res.status(409).json({
+        ok: false,
+        message: 'La sesión está cerrada y no admite nuevas lecturas.',
+      });
+    }
+
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 200) : [];
+    if (rawItems.length === 0) {
+      return res.status(400).json({ ok: false, message: 'No se recibieron lecturas para sincronizar' });
+    }
+
+    const userId = Number(req.user?.id || 0) || null;
+    const processedRecords: any[] = [];
+    let duplicates = 0;
+
+    for (const item of rawItems) {
+      const codigo = normalizeScannedPayload(item?.codigo);
+      if (!codigo) continue;
+      const { metodo, formato } = classifyScanMethod(item?.formato, item?.metodo);
+      const lote = cleanConteoText(item?.lote, 100) || sesion.lote_referencia || 'GENERAL';
+      const operador = cleanConteoText(item?.operador, 120) || req.user?.nombre || 'Operador';
+      const cantidad = Math.max(1, Math.min(1000, Math.round(Number(item?.cantidad) || 1)));
+
+      const result = await upsertConteoRecordItem(sesion, userId, {
+        codigo,
+        metodo,
+        formato,
+        lote,
+        operador,
+        cantidad,
+      });
+
+      if (result.duplicate) {
+        duplicates += 1;
+      } else if (result.record) {
+        processedRecords.push(result.record);
+      }
+    }
+
+    await pool.query(`UPDATE conteo_sesiones SET updated_at = NOW() WHERE id = ?`, [sesionId]);
+    const { records, summary } = await fetchSessionRecordsAndSummary(sesionId);
+
+    broadcastConteoEvent(sesionId, 'batch_synced', {
+      records,
+      summary,
+      synced_count: processedRecords.length,
+    });
+
+    return res.json({
+      ok: true,
+      data: {
+        synced_count: processedRecords.length,
+        duplicates,
+        records,
+        summary,
+      },
+    });
+  } catch (error: any) {
+    console.error('[conteoController] registrarEscaneosLoteConteo error:', error);
+    return res.status(500).json({ ok: false, message: 'Error al sincronizar el lote de escaneos' });
   }
 };
 

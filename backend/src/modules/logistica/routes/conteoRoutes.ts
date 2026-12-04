@@ -13,6 +13,7 @@ import {
   listarSesionesConteo,
   obtenerDetalleSesionConteo,
   registrarEscaneoConteo,
+  registrarEscaneosLoteConteo,
   streamSesionConteo,
 } from '../controllers/conteoController';
 
@@ -31,6 +32,7 @@ router.patch('/sesiones/:id', requirePermission(PERMISSIONS.CONTEO_MANAGE), actu
 router.delete('/sesiones/:id', requirePermission(PERMISSIONS.CONTEO_MANAGE), eliminarSesionConteo);
 
 router.post('/sesiones/:id/escanear', requirePermission(PERMISSIONS.CONTEO_MANAGE), registrarEscaneoConteo);
+router.post('/sesiones/:id/escanear-lote', requirePermission(PERMISSIONS.CONTEO_MANAGE), registrarEscaneosLoteConteo);
 router.post('/sesiones/:id/limpiar', requirePermission(PERMISSIONS.CONTEO_MANAGE), limpiarRegistrosConteo);
 router.patch('/sesiones/:id/registros/:regId', requirePermission(PERMISSIONS.CONTEO_MANAGE), actualizarRegistroConteo);
 router.delete('/sesiones/:id/registros/:regId', requirePermission(PERMISSIONS.CONTEO_MANAGE), eliminarRegistroConteo);

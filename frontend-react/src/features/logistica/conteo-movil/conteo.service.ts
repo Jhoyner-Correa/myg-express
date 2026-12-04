@@ -31,6 +31,7 @@ export interface StreamHandlers {
   onPresence?: (presence: StreamPresencePayload) => void;
   onRecordUpserted?: (payload: { action: string; record: ConteoRecord; summary: ConteoSummary }) => void;
   onRecordDeleted?: (payload: { id: number; summary: ConteoSummary }) => void;
+  onBatchSynced?: (payload: { records: ConteoRecord[]; summary: ConteoSummary; synced_count: number }) => void;
   onSessionCleared?: (payload: { sesion_id: number; summary: ConteoSummary }) => void;
   onSessionStatus?: (payload: { sesion: ConteoSession }) => void;
   onConnectionChange?: (status: 'live' | 'reconnecting' | 'disconnected') => void;
@@ -110,6 +111,23 @@ export const conteoService = {
     };
   },
 
+  async syncScanBatch(
+    sesionId: number,
+    items: Array<{
+      codigo: string;
+      formato: string;
+      metodo: ScanMethod;
+      lote?: string;
+      operador?: string;
+      cantidad?: number;
+    }>,
+  ): Promise<{ synced_count: number; duplicates: number; records: ConteoRecord[]; summary: ConteoSummary }> {
+    const res = await apiClient.post<
+      ApiEnvelope<{ synced_count: number; duplicates: number; records: ConteoRecord[]; summary: ConteoSummary }>
+    >(`/conteo/sesiones/${sesionId}/escanear-lote`, { items });
+    return unwrapApiData(res.data);
+  },
+
   async updateRecordQty(
     sesionId: number,
     regId: number,
@@ -118,6 +136,22 @@ export const conteoService = {
     const res = await apiClient.patch<
       ApiEnvelope<{ id?: number; record?: ConteoRecord; summary: ConteoSummary }> & { deleted?: boolean }
     >(`/conteo/sesiones/${sesionId}/registros/${regId}`, { delta });
+    const inner = unwrapApiData(res.data);
+    return {
+      deleted: Boolean(res.data.deleted),
+      record: inner.record,
+      summary: inner.summary,
+    };
+  },
+
+  async setRecordQty(
+    sesionId: number,
+    regId: number,
+    cantidad: number,
+  ): Promise<{ deleted: boolean; record?: ConteoRecord; summary: ConteoSummary }> {
+    const res = await apiClient.patch<
+      ApiEnvelope<{ id?: number; record?: ConteoRecord; summary: ConteoSummary }> & { deleted?: boolean }
+    >(`/conteo/sesiones/${sesionId}/registros/${regId}`, { cantidad });
     const inner = unwrapApiData(res.data);
     return {
       deleted: Boolean(res.data.deleted),
@@ -172,6 +206,7 @@ export const conteoService = {
         else if (eventName === 'presence') handlers.onPresence?.(parsed);
         else if (eventName === 'record_upserted') handlers.onRecordUpserted?.(parsed);
         else if (eventName === 'record_deleted') handlers.onRecordDeleted?.(parsed);
+        else if (eventName === 'batch_synced') handlers.onBatchSynced?.(parsed);
         else if (eventName === 'session_cleared') handlers.onSessionCleared?.(parsed);
         else if (eventName === 'session_status') handlers.onSessionStatus?.(parsed);
       } catch {

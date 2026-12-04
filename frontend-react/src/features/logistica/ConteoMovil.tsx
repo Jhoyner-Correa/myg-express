@@ -8,10 +8,12 @@ import { getApiErrorMessage } from '../../core/api/errors';
 import { useAuth } from '../../core/auth/authState';
 import { PERMISSIONS, usePermissions } from '../../core/auth/permissions';
 import { showConfirm, showToast } from '../../core/utils/toast';
-import { CameraScannerPanel } from './conteo-movil/components/CameraScannerPanel';
+import { ConteoCommandBar } from './conteo-movil/components/ConteoCommandBar';
 import { ConteoKpiBar } from './conteo-movil/components/ConteoKpiBar';
+import { ConteoPairingModal } from './conteo-movil/components/ConteoPairingModal';
 import { ConteoRecordsTable } from './conteo-movil/components/ConteoRecordsTable';
-import { PcStationPanel } from './conteo-movil/components/PcStationPanel';
+import { ConteoSessionModal } from './conteo-movil/components/ConteoSessionModal';
+import { MobilePdaTerminal } from './conteo-movil/components/MobilePdaTerminal';
 import { conteoService, type StreamPresencePayload } from './conteo-movil/conteo.service';
 import { computeSummaryFromRecords } from './conteo-movil/domain';
 import { exportConteoToExcel } from './conteo-movil/excel';
@@ -77,6 +79,9 @@ export const ConteoMovil: React.FC = () => {
   const [summary, setSummary] = useState<ConteoSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [creatingInitial, setCreatingInitial] = useState(false);
+  const [showPairingModal, setShowPairingModal] = useState(false);
+  const [showNewSessionModal, setShowNewSessionModal] = useState(false);
+  const [highlightedRecordId, setHighlightedRecordId] = useState<number | null>(null);
   const [streamStatus, setStreamStatus] = useState<'live' | 'reconnecting' | 'disconnected'>('disconnected');
   const [presence, setPresence] = useState<StreamPresencePayload>({ total: 0, mobile: 0, pc: 0 });
   const [loteInput, setLoteInput] = useState('');
@@ -84,6 +89,7 @@ export const ConteoMovil: React.FC = () => {
   const [pendingOffline, setPendingOffline] = useState<PendingOfflineScan[]>(() => loadOfflineQueue());
 
   const activeSessionIdRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   activeSessionIdRef.current = activeSession?.id ?? null;
 
   useEffect(() => {
@@ -91,6 +97,22 @@ export const ConteoMovil: React.FC = () => {
       setOperadorInput(user.nombre);
     }
   }, [user?.nombre, operadorInput]);
+
+  const pulseRecordRow = useCallback((recordId: number) => {
+    setHighlightedRecordId(recordId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => setHighlightedRecordId(null), 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const applySessionDetail = useCallback((detail: { sesion: ConteoSession; records: ConteoRecord[]; summary: ConteoSummary }) => {
     setActiveSession(detail.sesion);
@@ -159,10 +181,12 @@ export const ConteoMovil: React.FC = () => {
       onPresence: (info) => setPresence(info),
       onRecordUpserted: ({ record, summary: nextSummary }) => {
         if (activeSessionIdRef.current !== record.sesion_id) return;
-        setRecords(prev => {
-          const without = prev.filter(r => r.id !== record.id);
-          return [record, ...without];
-        });
+        setRecords(prev => [record, ...prev.filter(r => r.id !== record.id)]);
+        setSummary(nextSummary);
+        pulseRecordRow(record.id);
+      },
+      onBatchSynced: ({ records: nextRecords, summary: nextSummary }) => {
+        setRecords(nextRecords);
         setSummary(nextSummary);
       },
       onRecordDeleted: ({ id, summary: nextSummary }) => {
@@ -182,7 +206,59 @@ export const ConteoMovil: React.FC = () => {
     return () => {
       unsubscribe();
     };
-  }, [sessionId, workRole]);
+  }, [pulseRecordRow, sessionId, workRole]);
+
+  const handleRetryOffline = useCallback(async () => {
+    const queue = loadOfflineQueue();
+    if (!queue.length) return;
+
+    const bySession = new Map<number, PendingOfflineScan[]>();
+    for (const item of queue) {
+      const list = bySession.get(item.sesionId) || [];
+      list.push(item);
+      bySession.set(item.sesionId, list);
+    }
+
+    const remaining: PendingOfflineScan[] = [];
+    let syncedCount = 0;
+
+    for (const [sid, items] of bySession.entries()) {
+      try {
+        const res = await conteoService.syncScanBatch(
+          sid,
+          items.map(it => ({
+            codigo: it.codigo,
+            formato: it.formato,
+            metodo: it.metodo,
+            lote: it.lote,
+            operador: it.operador,
+            cantidad: 1,
+          })),
+        );
+        syncedCount += res.synced_count;
+        if (activeSessionIdRef.current === sid) {
+          setRecords(res.records);
+          setSummary(res.summary);
+        }
+      } catch {
+        remaining.push(...items);
+      }
+    }
+
+    setPendingOffline(remaining);
+    saveOfflineQueue(remaining);
+    if (syncedCount > 0) {
+      showToast(`Sincronizadas ${syncedCount} lecturas pendientes`, 'success');
+    }
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => {
+      void handleRetryOffline();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [handleRetryOffline]);
 
   const handleSelectSession = async (id: number) => {
     try {
@@ -244,11 +320,9 @@ export const ConteoMovil: React.FC = () => {
 
     try {
       const result = await conteoService.registerScan(activeSession.id, payload);
-      setRecords(prev => {
-        const without = prev.filter(r => r.id !== result.record.id);
-        return [result.record, ...without];
-      });
+      setRecords(prev => [result.record, ...prev.filter(r => r.id !== result.record.id)]);
       setSummary(result.summary);
+      pulseRecordRow(result.record.id);
       return result;
     } catch (err: unknown) {
       const maybeAxios = err as { response?: { status?: number } };
@@ -274,39 +348,6 @@ export const ConteoMovil: React.FC = () => {
     }
   };
 
-  const handleRetryOffline = async () => {
-    if (!pendingOffline.length) return;
-    const remaining: PendingOfflineScan[] = [];
-    let synced = 0;
-
-    for (const item of pendingOffline) {
-      try {
-        const res = await conteoService.registerScan(item.sesionId, {
-          codigo: item.codigo,
-          formato: item.formato,
-          metodo: item.metodo,
-          lote: item.lote,
-          operador: item.operador,
-        });
-        synced += 1;
-        if (activeSession?.id === item.sesionId) {
-          setRecords(prev => [res.record, ...prev.filter(r => r.id !== res.record.id)]);
-          setSummary(res.summary);
-        }
-      } catch {
-        remaining.push(item);
-      }
-    }
-
-    setPendingOffline(remaining);
-    saveOfflineQueue(remaining);
-    if (synced > 0) {
-      showToast(`Sincronizadas ${synced} lecturas pendientes`, 'success');
-    } else {
-      showToast('No se pudieron sincronizar aún las lecturas pendientes', 'warning');
-    }
-  };
-
   const handleChangeQty = async (regId: number, delta: number) => {
     if (!activeSession) return;
     try {
@@ -319,6 +360,21 @@ export const ConteoMovil: React.FC = () => {
       setSummary(res.summary);
     } catch (err) {
       showToast(getApiErrorMessage(err, 'Error al actualizar cantidad'), 'error');
+    }
+  };
+
+  const handleSetQty = async (regId: number, qty: number) => {
+    if (!activeSession) return;
+    try {
+      const res = await conteoService.setRecordQty(activeSession.id, regId, qty);
+      if (res.deleted) {
+        setRecords(prev => prev.filter(r => r.id !== regId));
+      } else if (res.record) {
+        setRecords(prev => prev.map(r => (r.id === regId ? res.record! : r)));
+      }
+      setSummary(res.summary);
+    } catch (err) {
+      showToast(getApiErrorMessage(err, 'Error al definir cantidad'), 'error');
     }
   };
 
@@ -405,54 +461,80 @@ export const ConteoMovil: React.FC = () => {
   if (loading) {
     return (
       <main className={`main ${styles.page}`} id="main-content">
-        <PageLoader label="Cargando módulo de Conteo Móvil" />
+        <PageLoader label="Cargando terminal de Conteo Móvil" />
       </main>
     );
   }
 
   return (
     <main className={`main ${styles.page}`} id="main-content">
-      <PageHeader
-        tone="corporate"
-        icon={<ScanLine size={19} />}
-        title="Conteo Móvil"
-        subtitle="Captura óptica Barras + QR desde celular sincronizada en vivo con Estación PC"
-        metadata={
-          <div className={styles.headerMeta}>
-            <span
-              className={`${styles.connPill} ${
-                streamStatus === 'live'
-                  ? styles.connLive
-                  : streamStatus === 'reconnecting'
-                    ? styles.connWarn
-                    : ''
-              }`}
-            >
-              {streamStatus === 'live' ? <Wifi size={13} /> : <WifiOff size={13} />}
-              <span>
-                {activeSession
-                  ? streamStatus === 'live'
-                    ? `En vivo · ${presence.total} ${presence.total === 1 ? 'equipo' : 'equipos'}`
+      {/* En modo móvil terminal ocultamos el PageHeader grande para dar prioridad absoluta al visor óptico */}
+      {workRole === 'pc' && (
+        <PageHeader
+          tone="corporate"
+          icon={<ScanLine size={19} />}
+          title="Conteo Móvil"
+          subtitle="Centro de recepción óptica Barras + QR sincronizado en vivo con terminales móviles"
+          metadata={
+            <div className={styles.headerMeta}>
+              <div className={styles.headerRoleToggle} role="tablist" aria-label="Vista de terminal">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected
+                  className={`${styles.headerRoleBtn} ${styles.headerRoleBtnActive}`}
+                  onClick={() => setWorkRole('pc')}
+                >
+                  <Monitor size={13} />
+                  <span>Consola PC</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={false}
+                  className={styles.headerRoleBtn}
+                  onClick={() => setWorkRole('mobile')}
+                >
+                  <Smartphone size={13} />
+                  <span>Terminal Móvil</span>
+                </button>
+              </div>
+
+              <span
+                className={`${styles.connPill} ${
+                  streamStatus === 'live'
+                    ? styles.connLive
                     : streamStatus === 'reconnecting'
-                      ? 'Reconectando...'
-                      : 'Sin conexión en vivo'
-                  : 'Sin sesión activa'}
+                      ? styles.connWarn
+                      : ''
+                }`}
+              >
+                {streamStatus === 'live' ? <Wifi size={13} /> : <WifiOff size={13} />}
+                <span>
+                  {activeSession
+                    ? streamStatus === 'live'
+                      ? 'Sincronización activa'
+                      : streamStatus === 'reconnecting'
+                        ? 'Reconectando...'
+                        : 'Sin enlace en vivo'
+                    : 'Sin sesión'}
+                </span>
               </span>
-            </span>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw size={14} />}
-              onClick={() => void (activeSession ? handleSelectSession(activeSession.id) : loadSessionsAndSelect())}
-            >
-              Actualizar
-            </Button>
-          </div>
-        }
-      />
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<RefreshCw size={14} />}
+                onClick={() => void (activeSession ? handleSelectSession(activeSession.id) : loadSessionsAndSelect())}
+              >
+                Actualizar
+              </Button>
+            </div>
+          }
+        />
+      )}
 
-      <div className={styles.content}>
+      <div className={workRole === 'mobile' ? styles.pdaContainer : styles.content}>
         {!activeSession ? (
           <section className={styles.emptyHero}>
             <div className={styles.emptyIconWrap}>
@@ -460,7 +542,7 @@ export const ConteoMovil: React.FC = () => {
             </div>
             <h2>Inicia tu primera sesión de Conteo Móvil</h2>
             <p>
-              Crea una sesión para vincular tu celular por código QR, escanear etiquetas con cámara (Barras o QR) y ver el conteo en vivo desde la PC para exportarlo a Excel.
+              Crea una mesa de conteo para vincular tu celular por QR, capturar etiquetas de barras o QR en tiempo real y exportar el consolidado corporativo a Excel.
             </p>
             {canManage && (
               <Button
@@ -473,89 +555,86 @@ export const ConteoMovil: React.FC = () => {
               </Button>
             )}
           </section>
+        ) : workRole === 'mobile' ? (
+          <MobilePdaTerminal
+            session={activeSession}
+            sessions={sessions}
+            records={records}
+            summary={derivedSummary}
+            streamStatus={streamStatus}
+            canManage={canManage}
+            loteInput={loteInput}
+            operadorInput={operadorInput}
+            pendingOffline={pendingOffline}
+            onLoteInputChange={setLoteInput}
+            onOperadorInputChange={setOperadorInput}
+            onRetryOffline={() => void handleRetryOffline()}
+            onJoinRoomCode={handleJoinRoomCode}
+            onSelectSession={handleSelectSession}
+            onSwitchToPcView={() => setWorkRole('pc')}
+            onExportExcel={() => void handleExportExcel()}
+            onChangeQty={(regId, delta) => void handleChangeQty(regId, delta)}
+            onDeleteRecord={(regId) => void handleDeleteRecord(regId)}
+            onScanSubmit={handleScanSubmit}
+          />
         ) : (
           <>
-            <ConteoKpiBar summary={derivedSummary} />
+            <ConteoCommandBar
+              sessions={sessions}
+              activeSession={activeSession}
+              presence={presence}
+              streamStatus={streamStatus}
+              canManage={canManage}
+              hasRecords={records.length > 0}
+              onSelectSession={(id) => void handleSelectSession(id)}
+              onOpenNewSession={() => setShowNewSessionModal(true)}
+              onOpenPairing={() => setShowPairingModal(true)}
+              onToggleStatus={() => void handleToggleSessionStatus()}
+              onDeleteSession={() => void handleDeleteSession()}
+              onExportExcel={() => void handleExportExcel()}
+            />
 
-            <div className={styles.workbenchGrid}>
-              {/* Panel Izquierdo: Control Móvil o Estación PC */}
-              <aside className={styles.leftColumnCard}>
-                <div className={styles.roleSegmented} role="tablist" aria-label="Modo de operación">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={workRole === 'mobile'}
-                    className={`${styles.roleTab} ${workRole === 'mobile' ? styles.roleTabActive : ''}`}
-                    onClick={() => setWorkRole('mobile')}
-                  >
-                    <Smartphone size={15} />
-                    <span>Escáner Móvil</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={workRole === 'pc'}
-                    className={`${styles.roleTab} ${workRole === 'pc' ? styles.roleTabActive : ''}`}
-                    onClick={() => setWorkRole('pc')}
-                  >
-                    <Monitor size={15} />
-                    <span>Estación PC</span>
-                  </button>
-                </div>
+            <ConteoKpiBar summary={derivedSummary} presence={presence} />
 
-                {workRole === 'mobile' ? (
-                  <CameraScannerPanel
-                    session={activeSession}
-                    canManage={canManage}
-                    loteInput={loteInput}
-                    operadorInput={operadorInput}
-                    onLoteInputChange={setLoteInput}
-                    onOperadorInputChange={setOperadorInput}
-                    pendingOffline={pendingOffline}
-                    onRetryOffline={handleRetryOffline}
-                    onJoinRoomCode={handleJoinRoomCode}
-                    onScanSubmit={handleScanSubmit}
-                  />
-                ) : (
-                  <PcStationPanel
-                    sessions={sessions}
-                    activeSession={activeSession}
-                    connectedBreakdown={presence}
-                    canManage={canManage}
-                    loteInput={loteInput}
-                    operadorInput={operadorInput}
-                    onLoteInputChange={setLoteInput}
-                    onOperadorInputChange={setOperadorInput}
-                    onSelectSession={handleSelectSession}
-                    onCreateSession={handleCreateSession}
-                    onToggleSessionStatus={handleToggleSessionStatus}
-                    onDeleteSession={handleDeleteSession}
-                    onQuickScan={async (payload) => {
-                      const res = await handleScanSubmit(payload);
-                      if (res.duplicate) {
-                        showToast(`Código ${payload.codigo} ya registrado (modo único)`, 'warning');
-                      }
-                    }}
-                  />
-                )}
-              </aside>
-
-              {/* Panel Derecho: Tabla en vivo y Exportación Excel */}
-              <div className={styles.rightColumn}>
-                <ConteoRecordsTable
-                  session={activeSession}
-                  records={records}
-                  canManage={canManage}
-                  onChangeQty={handleChangeQty}
-                  onDeleteRecord={handleDeleteRecord}
-                  onClearAll={handleClearAll}
-                  onExportExcel={handleExportExcel}
-                />
-              </div>
-            </div>
+            <ConteoRecordsTable
+              session={activeSession}
+              records={records}
+              highlightedRecordId={highlightedRecordId}
+              canManage={canManage}
+              loteInput={loteInput}
+              operadorInput={operadorInput}
+              onLoteInputChange={setLoteInput}
+              onOperadorInputChange={setOperadorInput}
+              onQuickScan={async (payload) => {
+                const res = await handleScanSubmit(payload);
+                if (res.duplicate) {
+                  showToast(`Código ${payload.codigo} ya registrado (modo único)`, 'warning');
+                }
+              }}
+              onChangeQty={(regId, delta) => void handleChangeQty(regId, delta)}
+              onSetQty={(regId, qty) => void handleSetQty(regId, qty)}
+              onDeleteRecord={(regId) => void handleDeleteRecord(regId)}
+              onClearAll={() => void handleClearAll()}
+            />
           </>
         )}
       </div>
+
+      {activeSession && (
+        <ConteoPairingModal
+          open={showPairingModal}
+          session={activeSession}
+          presence={presence}
+          onClose={() => setShowPairingModal(false)}
+          onSwitchToMobileMode={() => setWorkRole('mobile')}
+        />
+      )}
+
+      <ConteoSessionModal
+        open={showNewSessionModal}
+        onClose={() => setShowNewSessionModal(false)}
+        onCreate={handleCreateSession}
+      />
     </main>
   );
 };
